@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
-	"strings"
 	"syscall"
 	"time"
 
@@ -49,6 +48,7 @@ func run(ctx context.Context, args []string) error {
 		})
 	case "trabalhador":
 		socket := flags.String("docker", "/var/run/docker.sock", "socket do Docker")
+		runtimeName := flags.String("runtime", sandbox.GVisor, "runsc (gVisor) ou runc (comum, só para desenvolver)")
 		// Usar todos os núcleos faria um envio atrasar o relógio do outro.
 		parallel := flags.Int("paralelo", max(1, runtime.NumCPU()/2), "envios avaliados ao mesmo tempo")
 		lease := flags.Duration("prazo", 15*time.Second, "tempo sem sinal até outro trabalhador assumir o envio")
@@ -56,9 +56,12 @@ func run(ctx context.Context, args []string) error {
 		if *parallel < 1 || *lease < time.Second {
 			return errors.New("-paralelo precisa ser pelo menos 1, e -prazo pelo menos 1s")
 		}
-		box := sandbox.New(*socket)
-		if err := box.CheckImages(ctx, judge.Images()...); err != nil {
-			return fmt.Errorf("Docker desligado ou imagem faltando (%s): %w", strings.Join(judge.Images(), ", "), err)
+		if *runtimeName == sandbox.Shared {
+			log.Print("ATENÇÃO: sem o gVisor, os envios dividem o kernel com este servidor. Não aceite código de desconhecidos.")
+		}
+		box := sandbox.New(*socket, *runtimeName)
+		if err := box.Check(ctx, judge.Images()...); err != nil {
+			return fmt.Errorf("preparando o Docker (veja \"Rodar\" no README): %w", err)
 		}
 		host, err := os.Hostname()
 		if err != nil {

@@ -1,8 +1,11 @@
 package judge
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,12 +20,43 @@ const (
 	slowPython = "input()\nv = list(map(int, input().split()))\nbest = v[0]\nfor i in range(len(v)):\n    s = 0\n    for x in v[i:]:\n        s += x\n        best = max(best, s)\nprint(best)"
 )
 
+// Acerta o exemplo, que é público, e nos outros testes procura o gabarito. Se
+// achar, quebra, e o veredito fica diferente do esperado.
+const findAnswer = `
+import os
+if input() == "2 3":
+    print(5)
+else:
+    for folder, _, files in os.walk("/"):
+        for f in files:
+            if f.endswith(".out") or f == "problema.json":
+                raise SystemExit("achou " + folder + "/" + f)
+`
+
+// Deixa um arquivo no primeiro teste e só funciona se ainda achar ele no segundo.
+const rememberTest = `
+if input() == "2 3":
+    open("/tmp/nota", "w").write("x")
+    print(5)
+else:
+    open("/tmp/nota")
+`
+
+var macroBomb = func() string {
+	code := "#define A0 x+x+x+x+x+x+x+x\n"
+	for i := range 9 {
+		n, m := strconv.Itoa(i+1), "A"+strconv.Itoa(i)
+		code += "#define A" + n + " " + strings.Repeat(m+"+", 7) + m + "\n"
+	}
+	return code + "int main(void) { int x = 1; return A9; }"
+}()
+
 func TestVerdicts(t *testing.T) {
 	byID, err := LoadProblems("../../problemas")
 	if err != nil {
 		t.Fatal(err)
 	}
-	j := New(sandbox.New("/var/run/docker.sock"))
+	j := New(sandbox.New("/var/run/docker.sock", cmp.Or(os.Getenv("JUIZ_RUNTIME"), sandbox.GVisor)))
 	cases := []struct {
 		name, problem, lang, code string
 		want                      Verdict
@@ -41,6 +75,12 @@ func TestVerdicts(t *testing.T) {
 		{"memória", "soma", "c", "#include <stdlib.h>\n#include <string.h>\nint main(void){for(;;){volatile char *p=malloc(1<<20);memset((void*)p,1,1<<20);}}", MemoryLimit, 1},
 		{"não compila", "soma", "c", "int main(void) { return x; }", CompileError, 0},
 		{"executável gigante", "soma", "c", "char a[1 << 28] = {1};\nint main(void) { return a[0]; }", CompileError, 0},
+		// Trapaças: a resposta certa não pode estar ao alcance de quem envia.
+		{"procurar o gabarito", "soma", "python", findAnswer, WrongAnswer, 2},
+		{"lembrar do teste anterior", "soma", "python", rememberTest, RuntimeError, 2},
+		{"sair com o código de falta de memória", "soma", "python", "import os; os._exit(137)", MemoryLimit, 1},
+		{"macro que explode", "soma", "c", macroBomb, CompileError, 0},
+		{"incluir a si mesmo", "soma", "c", "#include \"main.c\"\nint main(void) {}", CompileError, 0},
 		{"compilação sem fim", "soma", "c", "#include \"/dev/zero\"\nint main(void) {}", CompileError, 0},
 	}
 	for _, c := range cases {

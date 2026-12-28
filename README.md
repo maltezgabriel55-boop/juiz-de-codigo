@@ -14,11 +14,14 @@ Precisa de Linux com Docker.
 ```bash
 docker pull python:3.13-slim
 docker pull gcc:14
+sudo ./instalar-gvisor.sh
 echo "POSTGRES_PASSWORD=$(openssl rand -hex 16)" > .env
 docker compose up -d --build
 ```
 
 Depois, abra http://127.0.0.1:8080. Para usar cinco trabalhadores: `docker compose up -d --scale trabalhador=5`.
+
+O juiz não liga sem o gVisor. Só para desenvolver, com código seu, dá para usar o Docker comum: ponha `JUIZ_RUNTIME=runc` no `.env`.
 
 ## Como funciona
 
@@ -64,8 +67,12 @@ O `testes/queda.sh` prova isso: manda 30 envios, derruba um trabalhador no meio 
 
 ## Isolamento
 
+Um contêiner comum divide o kernel com o servidor: uma falha no kernel basta para escapar. Por isso os envios rodam no
+[gVisor](https://gvisor.dev), que põe entre os dois um kernel próprio, escrito em Go. O programa conversa com ele, e não com o do servidor.
+
 | Ataque | Defesa |
 |---|---|
+| Explorar o kernel do servidor | gVisor, e o filtro de chamadas do Docker por cima |
 | Laço infinito | O contêiner é derrubado no limite de tempo |
 | Consumir a memória | Limite por contêiner, sem swap |
 | Criar processos sem parar | No máximo 64 por contêiner |
@@ -73,13 +80,23 @@ O `testes/queda.sh` prova isso: manda 30 envios, derruba um trabalhador no meio 
 | Usar a rede | O contêiner não tem rede |
 | Alterar arquivos | Sistema só para leitura e 32 MB de `/tmp` em memória |
 | Virar administrador | Usuário sem privilégio, sem capabilities e com `no-new-privileges` |
+| Travar o compilador | Compila no mesmo isolamento, com limite de tempo, memória e tamanho |
+| Achar o gabarito | A resposta esperada nunca entra no contêiner |
+| Guardar dados de um teste para o outro | Um contêiner novo por teste |
 
-Cada linha tem um teste automático que faz o ataque de verdade, em `internal/sandbox/sandbox_test.go`.
+Os testes fazem cada ataque de verdade, com 24 tentativas de sair do contêiner, e rodam nos dois modos, com gVisor e sem. Para cada tentativa,
+o teste exige que o sistema tenha recusado, para um ataque mal escrito não contar como barrado. O que muda sem o gVisor: o programa consegue ler
+a versão e os parâmetros do kernel do servidor. `TestHostKernelIsHidden` confere que, com ele, não consegue.
+
+Estes testes mostram que ataques conhecidos são barrados. Não provam que não existe uma falha nova.
 
 ## Decisões
 
+- **Sem gVisor, o juiz não liga.** Se ele voltasse sozinho para o Docker comum, um erro de instalação tiraria a proteção sem ninguém perceber.
 - **PostgreSQL também como fila, sem Redis.** Com dois sistemas, um envio poderia ser salvo em um e se perder antes de chegar ao outro.
   A troca é que o banco vira o ponto único de falha, e cada trabalhador o consulta a cada 300 ms.
+- **O gVisor custou pouco aqui.** Uma conta de 5 milhões de voltas em Python foi de 491 para 511 ms, na mediana de 6 envios. Programas que
+  falam muito com o sistema, abrindo arquivos por exemplo, devem sentir mais.
 - **API e trabalhador separados.** Falar com o Docker equivale a ser administrador do servidor. Só o trabalhador tem esse acesso, e ele não recebe pedidos de fora.
 - **API do Docker direto pelo socket.** O juiz usa poucas chamadas, então não precisa do SDK. O relógio começa quando o Docker confirma
   que o programa iniciou, sem contar a criação do contêiner.
@@ -89,8 +106,9 @@ Cada linha tem um teste automático que faz o ataque de verdade, em `internal/sa
 
 ## Limites de hoje
 
-- O contêiner divide o kernel com o servidor. Uma falha no kernel poderia furar o isolamento, por isso o juiz ainda **não deve ficar aberto na internet**.
-- Não há login nem limite de envios por pessoa. A API só atende a própria máquina por padrão.
+- Ainda **não deve ficar aberto na internet**: não há login, HTTPS nem limite de envios por pessoa. A API só atende a própria máquina por padrão.
+- Quem invadisse o trabalhador teria o servidor, porque ele controla o Docker.
+- A bomba de processos derruba o contêiner inteiro no gVisor, e o veredito pode sair como `memoria_excedida` ou `erro_de_execucao`.
 - O tempo é o de relógio e inclui uma pequena parte do trabalho do Docker para iniciar e encerrar o programa.
 - Os envios ficam guardados sem prazo para apagar.
 - Quem tem o id de um envio vê o resultado dele, mas não o código.
@@ -100,13 +118,13 @@ Cada linha tem um teste automático que faz o ataque de verdade, em `internal/sa
 
 - [x] Rodar Python e C isolados, com limites
 - [x] Fila com vários trabalhadores, sem perder envio quando um cai
-- [ ] Isolamento do kernel com gVisor e mais ataques nos testes
+- [x] Isolamento do kernel com gVisor e mais ataques nos testes
 - [ ] Painel de medição
 - [ ] Detector de cola
 
 ## Testes
 
-Precisam de Go 1.25 ou mais novo, das duas imagens acima e de um PostgreSQL. Cada teste cria e apaga um espaço só dele no banco.
+Precisam de Go 1.25 ou mais novo, das duas imagens e do gVisor instalados acima, e de um PostgreSQL. Cada teste cria e apaga um espaço só dele no banco.
 
 ```bash
 docker run -d --name juiz-teste -e POSTGRES_HOST_AUTH_METHOD=trust -p 127.0.0.1:5433:5432 postgres:17-alpine

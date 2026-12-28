@@ -59,13 +59,30 @@ type Result struct {
 }
 
 // Sandbox cria os contêineres.
-type Sandbox struct{ docker *docker }
+type Sandbox struct {
+	docker  *docker
+	runtime string
+}
 
-// New usa o Docker que atende no socket informado.
-func New(socket string) *Sandbox { return &Sandbox{newDocker(socket)} }
+// GVisor é o runtime que põe um kernel próprio, escrito em Go, entre o programa
+// e o kernel do servidor. Shared é o padrão do Docker, que divide o kernel.
+const (
+	GVisor = "runsc"
+	Shared = "runc"
+)
 
-// CheckImages confirma que o Docker responde e que as imagens já foram baixadas.
-func (s *Sandbox) CheckImages(ctx context.Context, images ...string) error {
+// New usa o Docker que atende no socket informado, com um dos runtimes acima.
+func New(socket, runtime string) *Sandbox { return &Sandbox{newDocker(socket), runtime} }
+
+// Check confirma que o Docker responde e que o runtime e as imagens estão instalados.
+func (s *Sandbox) Check(ctx context.Context, images ...string) error {
+	var info struct{ Runtimes map[string]any }
+	if err := s.docker.call(ctx, "GET", "/info", nil, &info); err != nil {
+		return err
+	}
+	if _, ok := info.Runtimes[s.runtime]; !ok {
+		return fmt.Errorf("o Docker não tem o runtime %q", s.runtime)
+	}
 	for _, image := range images {
 		if err := s.docker.call(ctx, "GET", "/images/"+image+"/json", nil, nil); err != nil {
 			return err
@@ -102,8 +119,9 @@ func (s *Sandbox) remove(id string) error {
 	return s.docker.call(ctx, "DELETE", "/containers/"+id+query("force", "1", "v", "1"), nil, nil)
 }
 
-func containerConfig(job Job) map[string]any {
+func (s *Sandbox) containerConfig(job Job) map[string]any {
 	host := map[string]any{
+		"Runtime":        s.runtime,
 		"NetworkMode":    "none",
 		"IpcMode":        "none",
 		"ReadonlyRootfs": true,
@@ -146,7 +164,7 @@ func containerConfig(job Job) map[string]any {
 // falha do juiz; falha do programa vem em Result.
 func (s *Sandbox) Run(ctx context.Context, job Job) (res Result, err error) {
 	var created struct{ Id string }
-	if err := s.docker.call(ctx, "POST", "/containers/create", containerConfig(job), &created); err != nil {
+	if err := s.docker.call(ctx, "POST", "/containers/create", s.containerConfig(job), &created); err != nil {
 		return res, err
 	}
 	id := created.Id

@@ -7,9 +7,14 @@ permissions:
   contents: read
 jobs:
   testes:
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [runsc, runc]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
+      JUIZ_RUNTIME: ${{ matrix.runtime }}
       DATABASE_URL: postgres://postgres@127.0.0.1:5432/postgres
     services:
       postgres:
@@ -24,6 +29,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: stable
+      - run: sudo ./instalar-gvisor.sh
       - run: |
           docker pull -q python:3.13-slim &
           docker pull -q gcc:14
@@ -40,6 +46,7 @@ jobs:
           docker pull -q python:3.13-slim &
           docker pull -q gcc:14
           wait
+      - run: sudo ./instalar-gvisor.sh
       - run: echo "POSTGRES_PASSWORD=$(openssl rand -hex 16)" > .env
       - run: docker compose up -d --build --wait
       - run: ./testes/queda.sh

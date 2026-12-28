@@ -34,7 +34,7 @@ services:
 
   trabalhador:
     <<: *juiz
-    command: trabalhador
+    command: trabalhador -runtime ${JUIZ_RUNTIME:-runsc}
     # Falar com o Docker exige administrador. Por isso a api, que recebe os
     # pedidos de fora, fica separada e sem acesso a ele.
     user: "0"

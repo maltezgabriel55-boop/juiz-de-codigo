@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/maltezgabriel55-boop/juiz-de-codigo/internal/judge"
 	"github.com/maltezgabriel55-boop/juiz-de-codigo/internal/queue"
+	"github.com/maltezgabriel55-boop/juiz-de-codigo/internal/sandbox"
 	"github.com/maltezgabriel55-boop/juiz-de-codigo/internal/testdb"
 )
 
@@ -88,7 +90,8 @@ func TestKilledWorkerLosesNothing(t *testing.T) {
 	url := testdb.URL(t)
 	q := openQueue(t, url, 10)
 	start := func() *exec.Cmd {
-		cmd := exec.Command(bin, "trabalhador", "-prazo", "2s", "-paralelo", "1")
+		cmd := exec.Command(bin, "trabalhador", "-prazo", "2s", "-paralelo", "1",
+			"-runtime", cmp.Or(os.Getenv("JUIZ_RUNTIME"), sandbox.GVisor))
 		cmd.Env = append(os.Environ(), "DATABASE_URL="+url)
 		cmd.Stderr = os.Stderr
 		if err := cmd.Start(); err != nil {
