@@ -1,0 +1,196 @@
+// Package judge compila um envio, roda os testes do problema e dá o veredito.
+package judge
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/maltezgabriel55-boop/juiz-de-codigo/internal/sandbox"
+)
+
+type Verdict string
+
+const (
+	Accepted     Verdict = "aceito"
+	WrongAnswer  Verdict = "resposta_errada"
+	TimeLimit    Verdict = "tempo_excedido"
+	MemoryLimit  Verdict = "memoria_excedida"
+	OutputLimit  Verdict = "saida_excedida"
+	RuntimeError Verdict = "erro_de_execucao"
+	CompileError Verdict = "erro_de_compilacao"
+)
+
+const (
+	maxOutput        = 1 << 20
+	maxBinary        = 16 << 20
+	maxCompileErrors = 4 << 10
+)
+
+// Report é o resultado que a pessoa vê.
+type Report struct {
+	Verdict Verdict `json:"veredito"`
+	Test    int     `json:"teste,omitempty"` // primeiro teste que falhou
+	Tests   int     `json:"testes"`
+	TimeMS  int64   `json:"tempo_ms"` // teste mais demorado
+	Message string  `json:"mensagem,omitempty"`
+}
+
+type language struct {
+	image  string
+	source string
+	// compile escreve o executável no stdout. Assim o contêiner não precisa de
+	// nenhuma pasta gravável do servidor. nil quando não há compilação.
+	compile []string
+	run     []string
+}
+
+const binary = "programa"
+
+var languages = map[string]language{
+	"python": {
+		image:  "python:3.13-slim",
+		source: "main.py",
+		run:    []string{"python3", "-I", "-B", "/box/main.py"},
+	},
+	"c": {
+		image:   "gcc:14",
+		source:  "main.c",
+		compile: []string{"sh", "-c", "gcc -std=c17 -O2 -static -fdiagnostics-color=never -o /tmp/p /box/main.c -lm && cat /tmp/p"},
+		run:     []string{"/box/" + binary},
+	},
+}
+
+// Images lista as imagens do Docker que o juiz usa.
+func Images() []string {
+	var images []string
+	for _, l := range languages {
+		images = append(images, l.image)
+	}
+	return images
+}
+
+var ErrLanguage = errors.New("linguagem desconhecida")
+
+type Judge struct {
+	sandbox *sandbox.Sandbox
+	slots   chan struct{}
+}
+
+// New cria um juiz que avalia no máximo parallel envios ao mesmo tempo. Passar
+// do número de núcleos faria um envio atrasar o relógio do outro.
+func New(s *sandbox.Sandbox, parallel int) *Judge {
+	return &Judge{sandbox: s, slots: make(chan struct{}, parallel)}
+}
+
+// Evaluate espera uma vaga, roda os testes em ordem e para no primeiro que falhar.
+func (j *Judge) Evaluate(ctx context.Context, p Problem, lang, code string) (Report, error) {
+	report := Report{Tests: len(p.tests)}
+	l, ok := languages[lang]
+	if !ok {
+		return report, ErrLanguage
+	}
+	select {
+	case j.slots <- struct{}{}:
+		defer func() { <-j.slots }()
+	case <-ctx.Done():
+		return report, ctx.Err()
+	}
+
+	dir, err := os.MkdirTemp("", "juiz-")
+	if err != nil {
+		return report, err
+	}
+	defer os.RemoveAll(dir)
+	// O programa roda como outro usuário e precisa conseguir ler a pasta.
+	if err := os.Chmod(dir, 0o755); err != nil {
+		return report, err
+	}
+	if err := os.WriteFile(filepath.Join(dir, l.source), []byte(code), 0o644); err != nil {
+		return report, err
+	}
+
+	if l.compile != nil {
+		message, err := j.compile(ctx, l, dir)
+		if err != nil {
+			return report, err
+		}
+		if message != "" {
+			report.Verdict, report.Message = CompileError, message
+			return report, nil
+		}
+	}
+
+	for i, t := range p.tests {
+		res, err := j.sandbox.Run(ctx, sandbox.Job{
+			Image: l.image, Cmd: l.run, Dir: dir, Stdin: t.in,
+			Limits: sandbox.Limits{Time: p.timeLimit(), Memory: p.MemoryMB << 20, Output: maxOutput},
+		})
+		if err != nil {
+			return report, fmt.Errorf("teste %d: %w", i+1, err)
+		}
+		report.TimeMS = max(report.TimeMS, res.Duration.Milliseconds())
+		if v := verdict(res, t.want); v != Accepted {
+			report.Verdict, report.Test = v, i+1
+			return report, nil
+		}
+	}
+	report.Verdict = Accepted
+	return report, nil
+}
+
+// compile devolve a mensagem para a pessoa quando o código não compila.
+func (j *Judge) compile(ctx context.Context, l language, dir string) (string, error) {
+	res, err := j.sandbox.Run(ctx, sandbox.Job{
+		Image: l.image, Cmd: l.compile, Dir: dir,
+		Limits: sandbox.Limits{Time: 10 * time.Second, Memory: 512 << 20, Output: maxBinary},
+	})
+	if err != nil {
+		return "", fmt.Errorf("compilando: %w", err)
+	}
+	switch {
+	case res.Status != sandbox.Exited:
+		return "A compilação gastou tempo, memória ou espaço demais.", nil
+	case res.ExitCode != 0:
+		message := res.Stderr[:min(len(res.Stderr), maxCompileErrors)]
+		return "O código não compilou.\n" + string(bytes.ToValidUTF8(message, nil)), nil
+	}
+	path := filepath.Join(dir, binary)
+	if err := os.WriteFile(path, res.Stdout, 0o755); err != nil {
+		return "", err
+	}
+	return "", nil
+}
+
+func verdict(res sandbox.Result, want []byte) Verdict {
+	switch {
+	case res.Status == sandbox.TimeLimit:
+		return TimeLimit
+	case res.Status == sandbox.MemoryLimit:
+		return MemoryLimit
+	case res.Status == sandbox.OutputLimit:
+		return OutputLimit
+	case res.ExitCode != 0:
+		return RuntimeError
+	case !sameOutput(res.Stdout, want):
+		return WrongAnswer
+	}
+	return Accepted
+}
+
+// sameOutput ignora espaços no fim das linhas e linhas vazias no fim do texto.
+func sameOutput(got, want []byte) bool {
+	return bytes.Equal(normalize(got), normalize(want))
+}
+
+func normalize(text []byte) []byte {
+	lines := bytes.Split(text, []byte("\n"))
+	for i, line := range lines {
+		lines[i] = bytes.TrimRight(line, " \t\r")
+	}
+	return bytes.TrimRight(bytes.Join(lines, []byte("\n")), "\n")
+}

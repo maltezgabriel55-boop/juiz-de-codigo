@@ -1,0 +1,243 @@
+// Package sandbox executa um programa desconhecido dentro de um contêiner
+// descartável, sem rede, sem disco gravável e com limites de recursos.
+package sandbox
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"time"
+)
+
+const (
+	label       = "juiz-de-codigo"
+	nobody      = "65534:65534"
+	maxPids     = 64
+	cleanupTime = 10 * time.Second
+)
+
+// Limits diz o quanto o programa pode gastar.
+type Limits struct {
+	Time   time.Duration
+	Memory int64 // bytes
+	Output int64 // bytes, somando stdout e stderr
+}
+
+// Job é uma execução.
+type Job struct {
+	Image  string
+	Cmd    []string
+	Dir    string // pasta do servidor que aparece em /box, só para leitura
+	Stdin  []byte
+	Limits Limits
+}
+
+// Status diz como a execução terminou.
+type Status int
+
+const (
+	Exited Status = iota // terminou sozinho; ver ExitCode
+	TimeLimit
+	MemoryLimit
+	OutputLimit
+)
+
+// Result é o que sobrou da execução.
+type Result struct {
+	Status   Status
+	ExitCode int
+	Stdout   []byte
+	Stderr   []byte
+	Duration time.Duration
+}
+
+// Sandbox cria os contêineres.
+type Sandbox struct{ docker *docker }
+
+// New usa o Docker que atende no socket informado.
+func New(socket string) *Sandbox { return &Sandbox{newDocker(socket)} }
+
+// CheckImages confirma que o Docker responde e que as imagens já foram baixadas.
+func (s *Sandbox) CheckImages(ctx context.Context, images ...string) error {
+	for _, image := range images {
+		if err := s.docker.call(ctx, "GET", "/images/"+image+"/json", nil, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RemoveLeftovers apaga contêineres que uma queda do juiz deixou para trás.
+// Só pode ser chamada quando nenhuma execução está em andamento.
+func (s *Sandbox) RemoveLeftovers(ctx context.Context) error {
+	var list []struct{ Id string }
+	filter := query("all", "1", "filters", `{"label":["`+label+`"]}`)
+	if err := s.docker.call(ctx, "GET", "/containers/json"+filter, nil, &list); err != nil {
+		return err
+	}
+	for _, c := range list {
+		if err := s.remove(c.Id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Sandbox) remove(id string) error {
+	// Contexto próprio: a limpeza acontece mesmo se quem pediu já desistiu.
+	ctx, cancel := context.WithTimeout(context.Background(), cleanupTime)
+	defer cancel()
+	return s.docker.call(ctx, "DELETE", "/containers/"+id+query("force", "1", "v", "1"), nil, nil)
+}
+
+func containerConfig(job Job) map[string]any {
+	host := map[string]any{
+		"NetworkMode":    "none",
+		"IpcMode":        "none",
+		"ReadonlyRootfs": true,
+		"Tmpfs":          map[string]string{"/tmp": "rw,noexec,nosuid,nodev,size=32m"},
+		"CapDrop":        []string{"ALL"},
+		"SecurityOpt":    []string{"no-new-privileges"},
+		"Memory":         job.Limits.Memory,
+		"MemorySwap":     job.Limits.Memory, // igual a Memory: sem swap
+		"NanoCpus":       1_000_000_000,
+		"PidsLimit":      maxPids,
+		"Ulimits": []map[string]any{
+			{"Name": "core", "Soft": 0, "Hard": 0},
+			{"Name": "nofile", "Soft": 128, "Hard": 128},
+		},
+		// Sem isto, o Docker gravaria toda a saída do programa no disco.
+		"LogConfig": map[string]any{"Type": "none"},
+	}
+	if job.Dir != "" {
+		host["Mounts"] = []map[string]any{
+			{"Type": "bind", "Source": job.Dir, "Target": "/box", "ReadOnly": true},
+		}
+	}
+	return map[string]any{
+		"Image":           job.Image,
+		"Cmd":             job.Cmd,
+		"User":            nobody,
+		"WorkingDir":      "/tmp",
+		"Labels":          map[string]string{label: "1"},
+		"OpenStdin":       true,
+		"StdinOnce":       true,
+		"AttachStdin":     true,
+		"AttachStdout":    true,
+		"AttachStderr":    true,
+		"NetworkDisabled": true,
+		"HostConfig":      host,
+	}
+}
+
+// Run executa o programa e só volta depois de apagar o contêiner. O erro indica
+// falha do juiz; falha do programa vem em Result.
+func (s *Sandbox) Run(ctx context.Context, job Job) (res Result, err error) {
+	var created struct{ Id string }
+	if err := s.docker.call(ctx, "POST", "/containers/create", containerConfig(job), &created); err != nil {
+		return res, err
+	}
+	id := created.Id
+	defer func() { err = errors.Join(err, s.remove(id)) }()
+
+	stream, err := s.docker.attach(ctx, id)
+	if err != nil {
+		return res, err
+	}
+	defer stream.conn.Close()
+
+	if err := s.docker.call(ctx, "POST", "/containers/"+id+"/start", nil, nil); err != nil {
+		return res, err
+	}
+	// O relógio só começa com o programa no ar: criar o contêiner não conta.
+	runCtx, cancel := context.WithTimeout(ctx, job.Limits.Time)
+	defer cancel()
+
+	go func() {
+		// Falhar aqui é normal: o programa pode terminar sem ler a entrada.
+		_, _ = stream.conn.Write(job.Stdin)
+		_ = stream.conn.CloseWrite()
+	}()
+
+	type output struct {
+		stdout, stderr []byte
+		err            error
+	}
+	outputs := make(chan output, 1)
+	go func() {
+		stdout, stderr, err := readOutput(stream.r, job.Limits.Output)
+		if err != nil {
+			cancel() // saída demais: não vale a pena esperar o resto
+		}
+		outputs <- output{stdout, stderr, err}
+		// Continua lendo e jogando fora: com a conexão cheia, o Docker trava e
+		// não consegue nem derrubar o contêiner.
+		_, _ = io.Copy(io.Discard, stream.r)
+	}()
+
+	// Espera o processo, e não o fim da saída: um programa pode fechar a
+	// própria saída e continuar rodando.
+	waitErr := s.docker.call(runCtx, "POST", "/containers/"+id+"/wait", nil, &struct{}{})
+	timedOut := errors.Is(runCtx.Err(), context.DeadlineExceeded)
+	if waitErr != nil {
+		if ctx.Err() != nil {
+			return res, ctx.Err()
+		}
+		if runCtx.Err() == nil {
+			return res, waitErr
+		}
+		if err := s.kill(id); err != nil {
+			return res, err
+		}
+	}
+
+	var out output
+	select {
+	case out = <-outputs:
+	case <-time.After(cleanupTime):
+		return res, errors.New("a saída do contêiner não fechou")
+	}
+	if out.err != nil && !errors.Is(out.err, errOutputLimit) {
+		return res, fmt.Errorf("lendo a saída: %w", out.err)
+	}
+
+	var info struct {
+		State struct {
+			OOMKilled             bool
+			ExitCode              int
+			StartedAt, FinishedAt time.Time
+		}
+	}
+	if err := s.docker.call(ctx, "GET", "/containers/"+id+"/json", nil, &info); err != nil {
+		return res, err
+	}
+	res = Result{
+		ExitCode: info.State.ExitCode,
+		Stdout:   out.stdout,
+		Stderr:   out.stderr,
+		Duration: info.State.FinishedAt.Sub(info.State.StartedAt),
+	}
+	switch {
+	case out.err != nil:
+		res.Status = OutputLimit
+	case info.State.OOMKilled:
+		res.Status = MemoryLimit
+	case waitErr != nil && timedOut:
+		res.Status = TimeLimit
+	}
+	return res, nil
+}
+
+// kill derruba o contêiner e espera ele parar de fato.
+func (s *Sandbox) kill(id string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), cleanupTime)
+	defer cancel()
+	// O programa pode ter terminado neste instante, e aí o kill falha sem
+	// problema. Quem decide é o wait.
+	killErr := s.docker.call(ctx, "POST", "/containers/"+id+"/kill", nil, nil)
+	if err := s.docker.call(ctx, "POST", "/containers/"+id+"/wait", nil, &struct{}{}); err != nil {
+		return errors.Join(killErr, err)
+	}
+	return nil
+}

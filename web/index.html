@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Juiz de código</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: light dark; --line: light-dark(#c9ced6, #414853); --soft: light-dark(#f2f4f7, #1d2127);
+    --ok: light-dark(#116b3a, #6fd39b); --bad: light-dark(#ab2323, #ff9a92); --action: light-dark(#1c4fc4, #9dbbff); }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.5 system-ui, sans-serif; background: light-dark(#fff, #14171b); color: light-dark(#1a1e24, #e7eaee); }
+  main { max-width: 1100px; margin: auto; padding: 24px 16px 48px; }
+  h1 { font-size: 1.5rem; margin: 0 0 20px; }
+  h2 { font-size: 1.2rem; margin: 20px 0 8px; }
+  .columns { display: grid; gap: 32px; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+  label { display: block; font-weight: 600; margin-bottom: 4px; }
+  select, textarea, button { font: inherit; border-radius: 6px; }
+  select, textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--line); background: var(--soft); color: inherit; }
+  textarea, pre { font: 14px/1.5 ui-monospace, Menlo, Consolas, monospace; }
+  textarea { height: 340px; margin: 0 0 12px; resize: vertical; white-space: pre; }
+  button { padding: 10px 24px; border: 0; background: var(--action); color: light-dark(#fff, #10131a); font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .6; cursor: wait; }
+  :focus-visible { outline: 3px solid var(--action); outline-offset: 2px; }
+  pre { margin: 0 0 12px; padding: 10px; background: var(--soft); border-radius: 6px; overflow: auto; white-space: pre-wrap; }
+  #statement { white-space: pre-line; }
+  #result { margin-top: 16px; min-height: 60px; }
+  #result strong { font-size: 1.2rem; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); }
+  @media (max-width: 760px) { .columns { grid-template-columns: minmax(0, 1fr); gap: 16px; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Juiz de código</h1>
+  <div class="columns">
+    <section>
+      <label for="problem">Problema</label>
+      <select id="problem"></select>
+      <h2 id="title"></h2>
+      <p id="statement"></p>
+      <p id="limits"></p>
+      <strong>Exemplo de entrada</strong><pre id="input"></pre>
+      <strong>Saída esperada</strong><pre id="output"></pre>
+    </section>
+    <form id="form">
+      <label for="language">Linguagem</label>
+      <select id="language"><option value="python">Python 3.13</option><option value="c">C17</option></select>
+      <label for="code" style="margin-top:12px">Seu código</label>
+      <textarea id="code" spellcheck="false" autocapitalize="off" required></textarea>
+      <button>Enviar</button>
+      <div id="result" role="status"></div>
+    </form>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const starters = {
+  python: 'a, b = map(int, input().split())\nprint(a + b)\n',
+  c: '#include <stdio.h>\n\nint main(void) {\n    long a, b;\n    scanf("%ld %ld", &a, &b);\n    printf("%ld\\n", a + b);\n    return 0;\n}\n',
+};
+const verdicts = {
+  aceito: 'Certo!', resposta_errada: 'Resposta errada', tempo_excedido: 'Passou do tempo',
+  memoria_excedida: 'Passou da memória', saida_excedida: 'Escreveu saída demais',
+  erro_de_execucao: 'O programa quebrou', erro_de_compilacao: 'Não compilou',
+};
+let problems = [];
+
+function show(title, ok, detail = '', message = '') {
+  const strong = document.createElement('strong');
+  strong.className = ok ? 'ok' : 'bad';
+  strong.textContent = title;
+  const p = document.createElement('p');
+  p.textContent = detail;
+  $('result').replaceChildren(strong, p);
+  if (message) {
+    const pre = document.createElement('pre');
+    pre.textContent = message;
+    $('result').append(pre);
+  }
+}
+
+function showProblem() {
+  const p = problems.find(p => p.id === $('problem').value);
+  $('title').textContent = p.titulo;
+  $('statement').textContent = p.enunciado;
+  $('limits').textContent = `Limites: ${p.tempo_ms / 1000} s e ${p.memoria_mb} MB por teste.`;
+  $('input').textContent = p.exemplo_entrada;
+  $('output').textContent = p.exemplo_saida;
+  $('result').replaceChildren();
+}
+
+$('problem').onchange = showProblem;
+$('code').value = starters.python;
+$('language').onchange = () => {
+  // Só troca o exemplo se a pessoa ainda não escreveu nada.
+  if (Object.values(starters).includes($('code').value)) $('code').value = starters[$('language').value];
+};
+
+$('form').onsubmit = async event => {
+  event.preventDefault();
+  const button = event.submitter ?? $('form').querySelector('button');
+  button.disabled = true;
+  $('result').textContent = 'Avaliando...';
+  try {
+    const response = await fetch('/api/envios', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ problema: $('problem').value, linguagem: $('language').value, codigo: $('code').value }),
+    });
+    const r = await response.json();
+    if (!response.ok) return show(r.erro, false);
+    const detail = r.veredito === 'aceito' ? `Passou nos ${r.testes} testes. O mais demorado levou ${r.tempo_ms} ms.`
+      : r.teste ? `Parou no teste ${r.teste} de ${r.testes}.` : '';
+    show(verdicts[r.veredito], r.veredito === 'aceito', detail, r.mensagem);
+  } catch {
+    show('Não consegui falar com o juiz.', false, 'Confira se ele está ligado e tente de novo.');
+  } finally {
+    button.disabled = false;
+  }
+};
+
+fetch('/api/problemas').then(r => r.json()).then(list => {
+  problems = list;
+  $('problem').replaceChildren(...list.map(p => new Option(p.titulo, p.id)));
+  $('problem').value = list.some(p => p.id === 'soma') ? 'soma' : list[0].id;
+  showProblem();
+}).catch(() => show('Não consegui carregar os problemas.', false));
+</script>
+</body>
+</html>

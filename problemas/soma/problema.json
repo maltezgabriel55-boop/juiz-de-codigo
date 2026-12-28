@@ -1,0 +1,8 @@
+{
+  "titulo": "Soma de dois números",
+  "enunciado": "Leia dois números inteiros, separados por espaço, e escreva a soma. Cada um fica entre -10^9 e 10^9.",
+  "exemplo_entrada": "2 3",
+  "exemplo_saida": "5",
+  "tempo_ms": 1000,
+  "memoria_mb": 64
+}

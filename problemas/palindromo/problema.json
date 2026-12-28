@@ -1,0 +1,8 @@
+{
+  "titulo": "Palíndromo",
+  "enunciado": "Leia uma palavra de até 1000 letras minúsculas, sem acento. Escreva \"sim\" se ela for igual de trás para frente e \"nao\" se não for.",
+  "exemplo_entrada": "arara",
+  "exemplo_saida": "sim",
+  "tempo_ms": 1000,
+  "memoria_mb": 64
+}
