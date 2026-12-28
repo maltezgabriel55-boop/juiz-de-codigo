@@ -59,6 +59,11 @@ func TestMemoryBomb(t *testing.T) {
 	expect(t, run(t, "x = b'x' * (500 << 20)", "", nil), MemoryLimit)
 }
 
+// Imita o aviso de memória que se perdeu: só resta o código de saída.
+func TestKilledWithoutOOMFlag(t *testing.T) {
+	expect(t, run(t, "import os; os._exit(137)", "", nil), MemoryLimit)
+}
+
 func TestOutputFlood(t *testing.T) {
 	expect(t, run(t, "while True: print('x' * 1000)", "", nil), OutputLimit)
 }

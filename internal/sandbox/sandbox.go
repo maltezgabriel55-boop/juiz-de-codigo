@@ -15,6 +15,12 @@ const (
 	nobody      = "65534:65534"
 	maxPids     = 64
 	cleanupTime = 10 * time.Second
+
+	// O Docker às vezes avisa o fim do programa antes de marcar OOMKilled. Mas
+	// nada dentro do contêiner consegue matar o processo principal com SIGKILL:
+	// se não foi o juiz, foi o kernel, por falta de memória. O preço é que um
+	// programa que termina com este código de propósito recebe o mesmo veredito.
+	killedExitCode = 128 + 9
 )
 
 // Limits diz o quanto o programa pode gastar.
@@ -226,7 +232,7 @@ func (s *Sandbox) Run(ctx context.Context, job Job) (res Result, err error) {
 	switch {
 	case out.err != nil:
 		res.Status = OutputLimit
-	case info.State.OOMKilled:
+	case info.State.OOMKilled, waitErr == nil && info.State.ExitCode == killedExitCode:
 		res.Status = MemoryLimit
 	case waitErr != nil && timedOut:
 		res.Status = TimeLimit
