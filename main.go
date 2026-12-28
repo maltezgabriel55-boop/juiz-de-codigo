@@ -1,13 +1,14 @@
 // O juiz recebe código de desconhecidos, roda isolado e diz se está certo.
+//
+//	juiz api          recebe os envios e mostra a página
+//	juiz trabalhador  avalia os envios; pode haver vários, em várias máquinas
 package main
 
 import (
 	"context"
-	"embed"
-	"encoding/json"
 	"errors"
 	"flag"
-	"io/fs"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -18,115 +19,98 @@ import (
 	"time"
 
 	"github.com/maltezgabriel55-boop/juiz-de-codigo/internal/judge"
+	"github.com/maltezgabriel55-boop/juiz-de-codigo/internal/queue"
 	"github.com/maltezgabriel55-boop/juiz-de-codigo/internal/sandbox"
+	"github.com/maltezgabriel55-boop/juiz-de-codigo/internal/worker"
 )
 
-//go:embed web
-var webFiles embed.FS
-
-const maxCode = 64 << 10
-
 func main() {
-	addr := flag.String("addr", "127.0.0.1:8080", "endereço do servidor")
-	dir := flag.String("problemas", "problemas", "pasta dos problemas")
-	socket := flag.String("docker", "/var/run/docker.sock", "socket do Docker")
-	parallel := flag.Int("paralelo", max(1, runtime.NumCPU()/2), "envios avaliados ao mesmo tempo")
-	flag.Parse()
-	if *parallel < 1 {
-		log.Fatal("-paralelo precisa ser pelo menos 1")
-	}
-
-	problems, err := judge.LoadProblems(*dir)
-	if err != nil {
-		log.Fatal(err)
-	}
-	box := sandbox.New(*socket)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := box.CheckImages(ctx, judge.Images()...); err != nil {
-		log.Fatalf("Docker desligado ou imagem faltando (%s): %v", strings.Join(judge.Images(), ", "), err)
-	}
-	if err := box.RemoveLeftovers(ctx); err != nil {
+	if err := run(ctx, os.Args[1:]); err != nil {
 		log.Fatal(err)
 	}
+}
 
+func run(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		return errors.New("use: juiz api ou juiz trabalhador")
+	}
+	flags := flag.NewFlagSet(args[0], flag.ExitOnError)
+	dir := flags.String("problemas", "problemas", "pasta dos problemas")
+
+	switch args[0] {
+	case "api":
+		addr := flags.String("addr", "127.0.0.1:8080", "endereço do servidor")
+		limit := flags.Int("limite", 1000, "máximo de envios em espera")
+		_ = flags.Parse(args[1:])
+		return withQueue(ctx, *dir, *limit, func(q *queue.Queue, problems map[string]judge.Problem) error {
+			return serve(ctx, *addr, newHandler(q, problems))
+		})
+	case "trabalhador":
+		socket := flags.String("docker", "/var/run/docker.sock", "socket do Docker")
+		// Usar todos os núcleos faria um envio atrasar o relógio do outro.
+		parallel := flags.Int("paralelo", max(1, runtime.NumCPU()/2), "envios avaliados ao mesmo tempo")
+		lease := flags.Duration("prazo", 15*time.Second, "tempo sem sinal até outro trabalhador assumir o envio")
+		_ = flags.Parse(args[1:])
+		if *parallel < 1 || *lease < time.Second {
+			return errors.New("-paralelo precisa ser pelo menos 1, e -prazo pelo menos 1s")
+		}
+		box := sandbox.New(*socket)
+		if err := box.CheckImages(ctx, judge.Images()...); err != nil {
+			return fmt.Errorf("Docker desligado ou imagem faltando (%s): %w", strings.Join(judge.Images(), ", "), err)
+		}
+		host, err := os.Hostname()
+		if err != nil {
+			return err
+		}
+		return withQueue(ctx, *dir, 0, func(q *queue.Queue, problems map[string]judge.Problem) error {
+			w := worker.Worker{
+				Name: fmt.Sprintf("%s-%d", host, os.Getpid()), Queue: q, Judge: judge.New(box),
+				Problems: problems, Lease: *lease, Parallel: *parallel,
+			}
+			log.Printf("trabalhador %s pronto, %d envios por vez", w.Name, w.Parallel)
+			w.Run(ctx)
+			return nil
+		})
+	}
+	return fmt.Errorf("comando %q desconhecido: use api ou trabalhador", args[0])
+}
+
+func withQueue(ctx context.Context, dir string, limit int, do func(*queue.Queue, map[string]judge.Problem) error) error {
+	problems, err := judge.LoadProblems(dir)
+	if err != nil {
+		return err
+	}
+	url := os.Getenv("DATABASE_URL")
+	if url == "" {
+		return errors.New("falta a variável DATABASE_URL")
+	}
+	q, err := queue.Open(ctx, url, limit)
+	if err != nil {
+		return fmt.Errorf("abrindo o banco: %w", err)
+	}
+	defer q.Close()
+	return do(q, problems)
+}
+
+func serve(ctx context.Context, addr string, handler http.Handler) error {
 	server := &http.Server{
-		Addr:              *addr,
-		Handler:           newHandler(judge.New(box, *parallel), problems),
+		Addr:              addr,
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      20 * time.Second,
 	}
-	go func() {
-		<-ctx.Done()
-		_ = server.Close()
-	}()
-	log.Printf("Juiz no ar em http://%s", *addr)
-	if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-		log.Fatal(err)
+	failed := make(chan error, 1)
+	go func() { failed <- server.ListenAndServe() }()
+	log.Printf("Juiz no ar em http://%s", addr)
+	select {
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
 	}
-}
-
-func newHandler(j *judge.Judge, problems []judge.Problem) http.Handler {
-	byID := map[string]judge.Problem{}
-	for _, p := range problems {
-		byID[p.ID] = p
-	}
-	web, err := fs.Sub(webFiles, "web")
-	if err != nil {
-		panic(err)
-	}
-
-	mux := http.NewServeMux()
-	mux.Handle("GET /", http.FileServerFS(web))
-	mux.HandleFunc("GET /api/problemas", func(w http.ResponseWriter, _ *http.Request) {
-		reply(w, http.StatusOK, problems)
-	})
-	mux.HandleFunc("POST /api/envios", func(w http.ResponseWriter, r *http.Request) {
-		// Exigir JSON impede que outro site mande envios pelo navegador da pessoa.
-		if r.Header.Get("Content-Type") != "application/json" {
-			fail(w, http.StatusUnsupportedMediaType, "Envie JSON.")
-			return
-		}
-		var in struct {
-			Problem  string `json:"problema"`
-			Language string `json:"linguagem"`
-			Code     string `json:"codigo"`
-		}
-		// O JSON pode ocupar mais que o código, por causa dos escapes.
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4*maxCode)).Decode(&in); err != nil {
-			fail(w, http.StatusBadRequest, "Pedido inválido ou grande demais.")
-			return
-		}
-		if in.Code == "" || len(in.Code) > maxCode {
-			fail(w, http.StatusBadRequest, "O código precisa ter entre 1 byte e 64 KB.")
-			return
-		}
-		problem, ok := byID[in.Problem]
-		if !ok {
-			fail(w, http.StatusNotFound, "Problema não encontrado.")
-			return
-		}
-		report, err := j.Evaluate(r.Context(), problem, in.Language, in.Code)
-		switch {
-		case errors.Is(err, judge.ErrLanguage):
-			fail(w, http.StatusBadRequest, "Linguagem não aceita. Use python ou c.")
-		case r.Context().Err() != nil: // a pessoa foi embora
-		case err != nil:
-			log.Printf("envio para %s: %v", in.Problem, err)
-			fail(w, http.StatusInternalServerError, "O juiz falhou. Tente de novo.")
-		default:
-			reply(w, http.StatusOK, report)
-		}
-	})
-	return mux
-}
-
-func fail(w http.ResponseWriter, status int, message string) {
-	reply(w, status, map[string]string{"erro": message})
-}
-
-func reply(w http.ResponseWriter, status int, body any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
+	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return server.Shutdown(stopCtx)
 }

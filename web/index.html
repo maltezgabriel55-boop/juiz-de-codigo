@@ -62,6 +62,7 @@ const starters = {
 const verdicts = {
   aceito: 'Certo!', resposta_errada: 'Resposta errada', tempo_excedido: 'Passou do tempo',
   memoria_excedida: 'Passou da memória', saida_excedida: 'Escreveu saída demais',
+  falha_do_juiz: 'O juiz falhou. Envie de novo.',
   erro_de_execucao: 'O programa quebrou', erro_de_compilacao: 'Não compilou',
 };
 let problems = [];
@@ -101,15 +102,23 @@ $('form').onsubmit = async event => {
   event.preventDefault();
   const button = event.submitter ?? $('form').querySelector('button');
   button.disabled = true;
-  $('result').textContent = 'Avaliando...';
+  $('result').textContent = 'Enviando...';
   try {
     const response = await fetch('/api/envios', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ problema: $('problem').value, linguagem: $('language').value, codigo: $('code').value }),
     });
-    const r = await response.json();
-    if (!response.ok) return show(r.erro, false);
+    let status = await response.json();
+    if (!response.ok) return show(status.erro, false);
+    while (status.estado !== 'pronto') {
+      $('result').textContent = status.estado === 'na_fila' ? 'Na fila...' : 'Avaliando...';
+      await new Promise(resolve => setTimeout(resolve, 400));
+      const check = await fetch(`/api/envios/${status.id}`);
+      status = await check.json();
+      if (!check.ok) return show(status.erro, false);
+    }
+    const r = status.resultado;
     const detail = r.veredito === 'aceito' ? `Passou nos ${r.testes} testes. O mais demorado levou ${r.tempo_ms} ms.`
       : r.teste ? `Parou no teste ${r.teste} de ${r.testes}.` : '';
     show(verdicts[r.veredito], r.veredito === 'aceito', detail, r.mensagem);

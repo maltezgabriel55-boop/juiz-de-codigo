@@ -18,15 +18,11 @@ const (
 )
 
 func TestVerdicts(t *testing.T) {
-	problems, err := LoadProblems("../../problemas")
+	byID, err := LoadProblems("../../problemas")
 	if err != nil {
 		t.Fatal(err)
 	}
-	byID := map[string]Problem{}
-	for _, p := range problems {
-		byID[p.ID] = p
-	}
-	j := New(sandbox.New("/var/run/docker.sock"), 2)
+	j := New(sandbox.New("/var/run/docker.sock"))
 	cases := []struct {
 		name, problem, lang, code string
 		want                      Verdict

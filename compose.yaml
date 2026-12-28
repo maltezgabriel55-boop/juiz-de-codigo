@@ -1,0 +1,52 @@
+name: juiz
+
+x-juiz: &juiz
+  build: .
+  image: juiz-de-codigo
+  restart: unless-stopped
+  environment:
+    DATABASE_URL: postgres://juiz:${POSTGRES_PASSWORD:?crie o arquivo .env como explica o README}@banco:5432/juiz
+    TMPDIR: /tmp/juiz
+  depends_on:
+    banco:
+      condition: service_healthy
+
+services:
+  banco:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: juiz
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - banco:/var/lib/postgresql/data
+    healthcheck:
+      # -h: durante a criação do banco, ele só atende pelo socket.
+      test: pg_isready -U juiz -h 127.0.0.1
+      interval: 2s
+      retries: 30
+
+  api:
+    <<: *juiz
+    command: api -addr 0.0.0.0:8080
+    ports:
+      - 127.0.0.1:8080:8080
+
+  trabalhador:
+    <<: *juiz
+    command: trabalhador
+    # Falar com o Docker exige administrador. Por isso a api, que recebe os
+    # pedidos de fora, fica separada e sem acesso a ele.
+    user: "0"
+    # Tempo para terminar o que já começou antes de ser desligado.
+    stop_grace_period: 1m
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # O caminho precisa ser igual dentro e fora: é o Docker do servidor que
+      # monta esta pasta nos contêineres dos envios.
+      - /tmp/juiz:/tmp/juiz
+    deploy:
+      replicas: 2
+
+volumes:
+  banco:

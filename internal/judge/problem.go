@@ -27,7 +27,7 @@ type test struct{ in, want []byte }
 func (p Problem) timeLimit() time.Duration { return time.Duration(p.TimeMS) * time.Millisecond }
 
 // LoadProblems lê uma pasta por problema: problema.json e testes/N.in com N.out.
-func LoadProblems(dir string) ([]Problem, error) {
+func LoadProblems(dir string) (map[string]Problem, error) {
 	files, err := filepath.Glob(filepath.Join(dir, "*", "problema.json"))
 	if err != nil {
 		return nil, err
@@ -35,13 +35,13 @@ func LoadProblems(dir string) ([]Problem, error) {
 	if len(files) == 0 {
 		return nil, fmt.Errorf("nenhum problema em %q", dir)
 	}
-	var problems []Problem
+	problems := map[string]Problem{}
 	for _, file := range files {
 		p, err := loadProblem(filepath.Dir(file))
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", file, err)
 		}
-		problems = append(problems, p)
+		problems[p.ID] = p
 	}
 	return problems, nil
 }
@@ -56,8 +56,8 @@ func loadProblem(dir string) (Problem, error) {
 		return p, err
 	}
 	p.ID = filepath.Base(dir)
-	if p.TimeMS <= 0 || p.MemoryMB <= 0 {
-		return p, fmt.Errorf("faltam os limites de tempo e memória")
+	if p.TimeMS <= 0 || p.TimeMS > 30_000 || p.MemoryMB <= 0 {
+		return p, fmt.Errorf("o tempo precisa ficar entre 1 e 30000 ms, e a memória ser maior que zero")
 	}
 	inputs, err := filepath.Glob(filepath.Join(dir, "testes", "*.in"))
 	if err != nil {

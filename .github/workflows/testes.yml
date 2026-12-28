@@ -9,15 +9,39 @@ jobs:
   testes:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      DATABASE_URL: postgres://postgres@127.0.0.1:5432/postgres
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 127.0.0.1:5432:5432
+        options: --health-cmd "pg_isready -h 127.0.0.1" --health-interval 2s --health-retries 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: stable
-          cache: false
       - run: |
           docker pull -q python:3.13-slim &
           docker pull -q gcc:14
           wait
       - run: go vet ./...
       - run: go test -race ./...
+
+  queda:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          docker pull -q python:3.13-slim &
+          docker pull -q gcc:14
+          wait
+      - run: echo "POSTGRES_PASSWORD=$(openssl rand -hex 16)" > .env
+      - run: docker compose up -d --build --wait
+      - run: ./testes/queda.sh
+      - if: failure()
+        run: docker compose logs

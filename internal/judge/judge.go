@@ -23,12 +23,16 @@ const (
 	OutputLimit  Verdict = "saida_excedida"
 	RuntimeError Verdict = "erro_de_execucao"
 	CompileError Verdict = "erro_de_compilacao"
+	JudgeFailure Verdict = "falha_do_juiz" // a culpa não é do envio
 )
 
 const (
 	maxOutput        = 1 << 20
 	maxBinary        = 16 << 20
 	maxCompileErrors = 4 << 10
+
+	leftoverAge = 10 * time.Minute
+	dirPrefix   = "juiz-"
 )
 
 // Report é o resultado que a pessoa vê.
@@ -76,32 +80,39 @@ func Images() []string {
 
 var ErrLanguage = errors.New("linguagem desconhecida")
 
-type Judge struct {
-	sandbox *sandbox.Sandbox
-	slots   chan struct{}
+// HasLanguage diz se o juiz aceita a linguagem.
+func HasLanguage(name string) bool {
+	_, ok := languages[name]
+	return ok
 }
 
-// New cria um juiz que avalia no máximo parallel envios ao mesmo tempo. Passar
-// do número de núcleos faria um envio atrasar o relógio do outro.
-func New(s *sandbox.Sandbox, parallel int) *Judge {
-	return &Judge{sandbox: s, slots: make(chan struct{}, parallel)}
+type Judge struct{ sandbox *sandbox.Sandbox }
+
+func New(s *sandbox.Sandbox) *Judge { return &Judge{s} }
+
+// RemoveLeftovers apaga contêineres e pastas de avaliações interrompidas.
+func (j *Judge) RemoveLeftovers(ctx context.Context) error {
+	errs := []error{j.sandbox.RemoveLeftovers(ctx, leftoverAge)}
+	dirs, err := filepath.Glob(filepath.Join(os.TempDir(), dirPrefix+"*"))
+	errs = append(errs, err)
+	for _, dir := range dirs {
+		info, err := os.Stat(dir)
+		if err == nil && info.IsDir() && time.Since(info.ModTime()) > leftoverAge {
+			errs = append(errs, os.RemoveAll(dir))
+		}
+	}
+	return errors.Join(errs...)
 }
 
-// Evaluate espera uma vaga, roda os testes em ordem e para no primeiro que falhar.
+// Evaluate roda os testes em ordem e para no primeiro que falhar.
 func (j *Judge) Evaluate(ctx context.Context, p Problem, lang, code string) (Report, error) {
 	report := Report{Tests: len(p.tests)}
 	l, ok := languages[lang]
 	if !ok {
 		return report, ErrLanguage
 	}
-	select {
-	case j.slots <- struct{}{}:
-		defer func() { <-j.slots }()
-	case <-ctx.Done():
-		return report, ctx.Err()
-	}
 
-	dir, err := os.MkdirTemp("", "juiz-")
+	dir, err := os.MkdirTemp("", dirPrefix)
 	if err != nil {
 		return report, err
 	}

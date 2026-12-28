@@ -69,19 +69,24 @@ func (s *Sandbox) CheckImages(ctx context.Context, images ...string) error {
 }
 
 // RemoveLeftovers apaga contêineres que uma queda do juiz deixou para trás.
-// Só pode ser chamada quando nenhuma execução está em andamento.
-func (s *Sandbox) RemoveLeftovers(ctx context.Context) error {
-	var list []struct{ Id string }
+// Outros trabalhadores podem usar o mesmo Docker, então só os mais velhos que
+// minAge saem: nenhuma execução normal dura tanto.
+func (s *Sandbox) RemoveLeftovers(ctx context.Context, minAge time.Duration) error {
+	var list []struct {
+		Id      string
+		Created int64
+	}
 	filter := query("all", "1", "filters", `{"label":["`+label+`"]}`)
 	if err := s.docker.call(ctx, "GET", "/containers/json"+filter, nil, &list); err != nil {
 		return err
 	}
+	var errs []error
 	for _, c := range list {
-		if err := s.remove(c.Id); err != nil {
-			return err
+		if time.Since(time.Unix(c.Created, 0)) > minAge {
+			errs = append(errs, s.remove(c.Id))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (s *Sandbox) remove(id string) error {
