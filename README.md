@@ -90,13 +90,39 @@ a versão e os parâmetros do kernel do servidor. `TestHostKernelIsHidden` confe
 
 Estes testes mostram que ataques conhecidos são barrados. Não provam que não existe uma falha nova.
 
+## Medição
+
+O painel, em `/painel.html`, mostra quantos envios ficam prontos por minuto, quanto se espera e para onde vai o tempo.
+
+![Painel com envios por minuto, espera na fila e divisão do tempo](docs/painel.png)
+
+Este é o resultado de 60 envios de uma vez, metade em Python e metade em C, com 4 testes cada, em uma máquina de 4 núcleos:
+
+| Envios ao mesmo tempo | Prontos por minuto | Avaliação (mediana) | Rodar o programa (média) |
+|---|---|---|---|
+| 1 | 62 | 979 ms | 361 ms |
+| 2 | 101 | 1083 ms | 412 ms |
+| 4 | 131 | 1573 ms | 570 ms |
+| 6 | 137 | 1946 ms | 806 ms |
+
+**O gargalo é o processador.** De 4 para 6 quase não há ganho. E há um custo escondido: os mesmos programas passam de 361 para 806 ms, porque
+disputam os núcleos, e um envio certo pode estourar o tempo. Por isso o padrão é usar metade dos núcleos. Para ir além, a saída é outra máquina.
+
+Foi uma rodada de cada configuração. Para repetir na sua, com o sistema no ar:
+
+```bash
+docker compose exec api /juiz carga -envios 60
+```
+
 ## Decisões
 
 - **Sem gVisor, o juiz não liga.** Se ele voltasse sozinho para o Docker comum, um erro de instalação tiraria a proteção sem ninguém perceber.
 - **PostgreSQL também como fila, sem Redis.** Com dois sistemas, um envio poderia ser salvo em um e se perder antes de chegar ao outro.
   A troca é que o banco vira o ponto único de falha, e cada trabalhador o consulta a cada 300 ms.
-- **O gVisor custou pouco aqui.** Uma conta de 5 milhões de voltas em Python foi de 491 para 511 ms, na mediana de 6 envios. Programas que
-  falam muito com o sistema, abrindo arquivos por exemplo, devem sentir mais.
+- **O gVisor custa caro para compilar, e vale a pena.** Rodar uma conta pesada em Python quase não muda (491 para 511 ms), mas compilar C, que
+  abre muitos arquivos, leva umas 4 vezes mais. No total, o juiz cai de 138 para 101 envios por minuto. É o preço de não expor o kernel.
+- **O trabalhador se aquece antes de aceitar envios.** Com a máquina recém-ligada, um programa certo levou `tempo_excedido`, porque o Python
+  ainda estava sendo lido do disco. Agora ele roda um programa em cada linguagem antes, e não liga se algum falhar.
 - **API e trabalhador separados.** Falar com o Docker equivale a ser administrador do servidor. Só o trabalhador tem esse acesso, e ele não recebe pedidos de fora.
 - **API do Docker direto pelo socket.** O juiz usa poucas chamadas, então não precisa do SDK. O relógio começa quando o Docker confirma
   que o programa iniciou, sem contar a criação do contêiner.
@@ -107,6 +133,7 @@ Estes testes mostram que ataques conhecidos são barrados. Não provam que não 
 ## Limites de hoje
 
 - Ainda **não deve ficar aberto na internet**: não há login, HTTPS nem limite de envios por pessoa. A API só atende a própria máquina por padrão.
+- O painel é aberto a quem acessa a API.
 - Quem invadisse o trabalhador teria o servidor, porque ele controla o Docker.
 - A bomba de processos derruba o contêiner inteiro no gVisor, e o veredito pode sair como `memoria_excedida` ou `erro_de_execucao`.
 - O tempo é o de relógio e inclui uma pequena parte do trabalho do Docker para iniciar e encerrar o programa.
@@ -119,7 +146,7 @@ Estes testes mostram que ataques conhecidos são barrados. Não provam que não 
 - [x] Rodar Python e C isolados, com limites
 - [x] Fila com vários trabalhadores, sem perder envio quando um cai
 - [x] Isolamento do kernel com gVisor e mais ataques nos testes
-- [ ] Painel de medição
+- [x] Painel de medição
 - [ ] Detector de cola
 
 ## Testes

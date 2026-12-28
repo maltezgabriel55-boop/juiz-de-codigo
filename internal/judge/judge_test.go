@@ -56,6 +56,13 @@ func TestVerdicts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Folga para os testes rodarem juntos em máquina ocupada. O limite de tempo
+	// é testado com o problema maior-trecho.
+	for _, id := range []string{"soma", "palindromo"} {
+		p := byID[id]
+		p.TimeMS = 20_000
+		byID[id] = p
+	}
 	j := New(sandbox.New("/var/run/docker.sock", cmp.Or(os.Getenv("JUIZ_RUNTIME"), sandbox.GVisor)))
 	cases := []struct {
 		name, problem, lang, code string
@@ -105,6 +112,13 @@ func TestVerdicts(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+func TestWarmup(t *testing.T) {
+	j := New(sandbox.New("/var/run/docker.sock", cmp.Or(os.Getenv("JUIZ_RUNTIME"), sandbox.GVisor)))
+	if err := j.Warmup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestSameOutput(t *testing.T) {

@@ -2,6 +2,7 @@
 //
 //	juiz api          recebe os envios e mostra a página
 //	juiz trabalhador  avalia os envios; pode haver vários, em várias máquinas
+//	juiz carga        manda muitos envios de uma vez e mede quantos por minuto
 package main
 
 import (
@@ -33,9 +34,15 @@ func main() {
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("use: juiz api ou juiz trabalhador")
+		return errors.New("use: juiz api, juiz trabalhador ou juiz carga")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ExitOnError)
+	if args[0] == "carga" {
+		api := flags.String("api", "http://127.0.0.1:8080", "endereço da API")
+		total := flags.Int("envios", 100, "quantos envios mandar")
+		_ = flags.Parse(args[1:])
+		return load(ctx, *api, *total)
+	}
 	dir := flags.String("problemas", "problemas", "pasta dos problemas")
 
 	switch args[0] {
@@ -63,13 +70,17 @@ func run(ctx context.Context, args []string) error {
 		if err := box.Check(ctx, judge.Images()...); err != nil {
 			return fmt.Errorf("preparando o Docker (veja \"Rodar\" no README): %w", err)
 		}
+		j := judge.New(box)
+		if err := j.Warmup(ctx); err != nil {
+			return err
+		}
 		host, err := os.Hostname()
 		if err != nil {
 			return err
 		}
 		return withQueue(ctx, *dir, 0, func(q *queue.Queue, problems map[string]judge.Problem) error {
 			w := worker.Worker{
-				Name: fmt.Sprintf("%s-%d", host, os.Getpid()), Queue: q, Judge: judge.New(box),
+				Name: fmt.Sprintf("%s-%d", host, os.Getpid()), Queue: q, Judge: j,
 				Problems: problems, Lease: *lease, Parallel: *parallel,
 			}
 			log.Printf("trabalhador %s pronto, %d envios por vez", w.Name, w.Parallel)
@@ -77,7 +88,7 @@ func run(ctx context.Context, args []string) error {
 			return nil
 		})
 	}
-	return fmt.Errorf("comando %q desconhecido: use api ou trabalhador", args[0])
+	return fmt.Errorf("comando %q desconhecido: use api, trabalhador ou carga", args[0])
 }
 
 func withQueue(ctx context.Context, dir string, limit int, do func(*queue.Queue, map[string]judge.Problem) error) error {

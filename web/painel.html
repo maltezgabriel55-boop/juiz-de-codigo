@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Painel do juiz</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="estilo.css">
+</head>
+<body>
+<main>
+  <header><h1>Painel do juiz</h1><a href="./">Enviar código</a></header>
+  <p id="problem" class="bad" role="status"></p>
+  <p class="muted">Últimos 15 minutos, atualizado a cada 2 segundos.</p>
+  <dl class="tiles">
+    <div><dt>Prontos no último minuto</dt><dd class="big" id="rate">–</dd></div>
+    <div><dt>Na fila agora</dt><dd class="big" id="waiting">–</dd><dd class="muted" id="running"></dd></div>
+    <div><dt>Espera na fila (mediana)</dt><dd class="big" id="wait">–</dd><dd class="muted" id="wait95"></dd></div>
+    <div><dt>Avaliação (mediana)</dt><dd class="big" id="took">–</dd><dd class="muted" id="took95"></dd></div>
+  </dl>
+
+  <h2>Envios prontos por minuto</h2>
+  <div class="bars" id="bars"></div>
+  <div class="axis"><span id="oldest"></span><span>agora</span></div>
+  <details><summary>Ver em tabela</summary>
+    <table><thead><tr><th>Minuto</th><th>Envios</th></tr></thead><tbody id="minutes"></tbody></table>
+  </details>
+
+  <h2>Para onde vai o tempo de um envio</h2>
+  <div class="stages" id="stages"></div>
+  <ul class="legend" id="legend"></ul>
+
+  <div class="half">
+    <section><h2>Vereditos</h2><table><tbody id="verdicts"></tbody></table></section>
+    <section><h2>Trabalhadores</h2><table><tbody id="workers"></tbody></table><p class="muted" id="retried"></p></section>
+  </div>
+</main>
+<script src="vereditos.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const time = ms => ms == null ? '–' : ms < 1000 ? `${Math.round(ms)} ms`
+  : `${(ms / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 1 })} s`;
+const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const ago = n => n === 0 ? 'no último minuto' : `há ${n} min`;
+
+function rows(id, list) {
+  const body = list.map(([name, value]) => {
+    const tr = document.createElement('tr');
+    tr.insertCell().textContent = name;
+    tr.insertCell().textContent = value;
+    return tr;
+  });
+  $(id).replaceChildren(...body);
+  if (!body.length) $(id).insertRow().insertCell().textContent = 'Nenhum envio ainda';
+}
+
+function showBars(list) {
+  const top = Math.max(...list, 1);
+  $('bars').dataset.max = top;
+  // Atualiza as barras no lugar, para não perder o foco nem o rótulo aberto.
+  while ($('bars').children.length < list.length) {
+    const bar = document.createElement('div');
+    bar.className = 'bar';
+    bar.tabIndex = 0;
+    bar.setAttribute('role', 'img');
+    bar.append(document.createElement('i'));
+    $('bars').append(bar);
+  }
+  list.forEach((n, i) => {
+    const bar = $('bars').children[i];
+    bar.dataset.tip = `${count(n, 'envio', 'envios')} ${ago(list.length - 1 - i)}`;
+    bar.setAttribute('aria-label', bar.dataset.tip);
+    bar.firstChild.style.height = `${n / top * 100}%`;
+  });
+  $('oldest').textContent = `há ${list.length - 1} min`;
+  rows('minutes', list.map((n, i) => [ago(list.length - 1 - i), n]).reverse());
+}
+
+function showStages(s) {
+  const stages = [
+    ['Preparar contêineres', s.preparo, '--s1'],
+    ['Compilar', s.compilacao, '--s2'],
+    ['Rodar o programa', s.execucao, '--s3'],
+  ];
+  const known = s.preparo != null;
+  $('stages').replaceChildren(...(known ? stages.filter(([, ms]) => ms > 0) : []).map(([, ms, color]) => {
+    const part = document.createElement('span');
+    part.style.cssText = `flex: ${ms} 0 0; background: var(${color})`;
+    return part;
+  }));
+  $('legend').replaceChildren(...stages.map(([name, ms, color]) => {
+    const item = document.createElement('li');
+    const key = document.createElement('i');
+    key.style.background = `var(${color})`;
+    item.append(key, `${name}: ${time(ms)}`);
+    return item;
+  }));
+}
+
+async function refresh() {
+  try {
+    const response = await fetch('/api/medidas');
+    if (!response.ok) throw new Error(response.status);
+    const m = await response.json();
+    $('problem').textContent = '';
+    $('rate').textContent = m.por_minuto.at(-1);
+    $('waiting').textContent = m.na_fila;
+    $('running').textContent = `${m.avaliando} em avaliação`;
+    $('wait').textContent = time(m.espera_ms.metade);
+    $('took').textContent = time(m.avaliacao_ms.metade);
+    $('wait95').textContent = m.prontos ? `95% em até ${time(m.espera_ms.p95)}` : '';
+    $('took95').textContent = m.prontos ? `95% em até ${time(m.avaliacao_ms.p95)}` : '';
+    showBars(m.por_minuto);
+    showStages(m.etapas_ms);
+    rows('verdicts', m.vereditos.map(v => [verdicts[v.nome].replace(/!$|\. .*$/, ''), v.total]));
+    rows('workers', m.trabalhadores.map(t => [t.nome, count(t.total, 'envio', 'envios')]));
+    $('retried').textContent = m.refeitos ? `${count(m.refeitos, 'envio refeito', 'envios refeitos')} depois de uma queda.` : '';
+  } catch {
+    $('problem').textContent = 'Sem contato com o juiz. Os números abaixo podem estar velhos.';
+  }
+  setTimeout(refresh, 2000);
+}
+refresh();
+</script>
+</body>
+</html>

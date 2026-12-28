@@ -35,6 +35,14 @@ func newHandler(q *queue.Queue, problems map[string]judge.Problem) http.Handler 
 	mux.HandleFunc("GET /api/problemas", func(w http.ResponseWriter, _ *http.Request) {
 		reply(w, http.StatusOK, list)
 	})
+	mux.HandleFunc("GET /api/medidas", func(w http.ResponseWriter, r *http.Request) {
+		stats, err := q.Stats(r.Context())
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		reply(w, http.StatusOK, stats)
+	})
 	mux.HandleFunc("GET /api/envios/{id}", func(w http.ResponseWriter, r *http.Request) {
 		status, err := q.Get(r.Context(), r.PathValue("id"))
 		switch {

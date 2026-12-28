@@ -116,7 +116,8 @@ func (q *Queue) Claim(ctx context.Context, worker string, lease time.Duration) (
 	var s Submission
 	err := q.db.QueryRow(ctx, `
 		UPDATE envios
-		SET estado = 'avaliando', tentativas = tentativas + 1, trabalhador = $1, prazo = now() + $2::interval
+		SET estado = 'avaliando', tentativas = tentativas + 1, trabalhador = $1,
+		    iniciado_em = now(), prazo = now() + $2::interval
 		WHERE id = (
 			SELECT id FROM envios
 			WHERE estado = 'na_fila'

@@ -12,4 +12,8 @@ CREATE TABLE IF NOT EXISTS envios (
     terminado_em timestamptz
 );
 
+-- Coluna nova: os bancos criados antes dela também precisam receber.
+ALTER TABLE envios ADD COLUMN IF NOT EXISTS iniciado_em timestamptz;
+
+CREATE INDEX IF NOT EXISTS envios_terminados ON envios (terminado_em) WHERE estado = 'pronto';
 CREATE INDEX IF NOT EXISTS envios_abertos ON envios (criado_em) WHERE estado <> 'pronto';
