@@ -144,3 +144,17 @@ func waitFor(t *testing.T, ctx context.Context, q *queue.Queue, id, state string
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+func TestFindCheating(t *testing.T) {
+	var out strings.Builder
+	if err := findCheating(&out, "internal/cola/testdata/python", 60); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out.String(), "100%  disfarcado.py (linhas 4 a 25)  e  original.py (linhas 1 a 16)\n") ||
+		strings.Contains(out.String(), "independente") {
+		t.Fatal(out.String())
+	}
+	if err := findCheating(&out, t.TempDir(), 60); err == nil {
+		t.Fatal("aceitou uma pasta vazia")
+	}
+}

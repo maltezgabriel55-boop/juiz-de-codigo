@@ -3,6 +3,7 @@
 //	juiz api          recebe os envios e mostra a página
 //	juiz trabalhador  avalia os envios; pode haver vários, em várias máquinas
 //	juiz carga        manda muitos envios de uma vez e mede quantos por minuto
+//	juiz cola PASTA   aponta programas parecidos demais
 package main
 
 import (
@@ -34,7 +35,7 @@ func main() {
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("use: juiz api, juiz trabalhador ou juiz carga")
+		return errors.New("use: juiz api, trabalhador, carga ou cola")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ExitOnError)
 	if args[0] == "carga" {
@@ -42,6 +43,14 @@ func run(ctx context.Context, args []string) error {
 		total := flags.Int("envios", 100, "quantos envios mandar")
 		_ = flags.Parse(args[1:])
 		return load(ctx, *api, *total)
+	}
+	if args[0] == "cola" {
+		percent := flags.Int("minimo", 60, "mostrar pares a partir desta porcentagem")
+		_ = flags.Parse(args[1:])
+		if flags.NArg() != 1 || *percent < 1 || *percent > 100 {
+			return errors.New("use: juiz cola [-minimo 1 a 100] PASTA")
+		}
+		return findCheating(os.Stdout, flags.Arg(0), *percent)
 	}
 	dir := flags.String("problemas", "problemas", "pasta dos problemas")
 
@@ -88,7 +97,7 @@ func run(ctx context.Context, args []string) error {
 			return nil
 		})
 	}
-	return fmt.Errorf("comando %q desconhecido: use api, trabalhador ou carga", args[0])
+	return fmt.Errorf("comando %q desconhecido: use api, trabalhador, carga ou cola", args[0])
 }
 
 func withQueue(ctx context.Context, dir string, limit int, do func(*queue.Queue, map[string]judge.Problem) error) error {

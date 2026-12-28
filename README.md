@@ -90,6 +90,31 @@ a versão e os parâmetros do kernel do servidor. `TestHostKernelIsHidden` confe
 
 Estes testes mostram que ataques conhecidos são barrados. Não provam que não existe uma falha nova.
 
+## Detector de cola
+
+Compara os programas de uma pasta, um arquivo por pessoa, e aponta os parecidos demais:
+
+```bash
+docker compose build
+docker run --rm --network none -v "$PWD/internal/cola/testdata/python:/envios:ro" juiz-de-codigo cola /envios
+```
+
+```
+100%  disfarcado.py (linhas 4 a 25)  e  original.py (linhas 1 a 16)
+ 81%  disfarcado.py (linhas 4 a 25)  e  reordenado.py (linhas 3 a 26)
+ 81%  original.py (linhas 1 a 16)  e  reordenado.py (linhas 3 a 26)
+```
+
+Trocar nomes, comentários, espaços, números, tipos do C ou a ordem das funções não esconde a cópia: o detector compara a estrutura. Ele usa o
+*winnowing*, a [técnica do MOSS](https://theory.stanford.edu/~aiken/publications/papers/sigmod03.pdf), de Stanford. Nos exemplos do
+repositório, as cópias disfarçadas têm 81% ou mais em comum, e as soluções feitas de outro jeito, no máximo 4%.
+
+- **É um indício, não uma prova.** Duas pessoas podem chegar sozinhas à mesma solução, ainda mais em problema fácil. Alguém precisa ler os dois programas.
+- **Programa pequeno não entra.** Com menos de 40 pedaços de código, todos ficam parecidos.
+- **O que a maioria escreveu não conta**, a partir de 6 programas: costuma ser o código inicial. Por isso, se mais da metade copiar da mesma fonte, passa.
+- **Reescrever a lógica engana**, como trocar um `for` por um `while`.
+- O detector lê arquivos, e não os envios do banco: sem login, não há como saber se dois envios são da mesma pessoa.
+
 ## Medição
 
 O painel, em `/painel.html`, mostra quantos envios ficam prontos por minuto, quanto se espera e para onde vai o tempo.
@@ -141,13 +166,13 @@ docker compose exec api /juiz carga -envios 60
 - Quem tem o id de um envio vê o resultado dele, mas não o código.
 - O `compose.yaml` roda todos os trabalhadores na mesma máquina. Em outras, basta rodar `juiz trabalhador` com o `DATABASE_URL` do mesmo banco; isso ainda não foi testado.
 
-## Próximas etapas
+## Etapas
 
 - [x] Rodar Python e C isolados, com limites
 - [x] Fila com vários trabalhadores, sem perder envio quando um cai
 - [x] Isolamento do kernel com gVisor e mais ataques nos testes
 - [x] Painel de medição
-- [ ] Detector de cola
+- [x] Detector de cola
 
 ## Testes
 
